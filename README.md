@@ -86,6 +86,10 @@ right.
   will only rapid-fire while that modifier is held too.
 - Every hotkey can be changed in place: pick a different key from the list, or
   tick **Needs Shift / Needs Ctrl / Needs Alt**.
+- To remove a hotkey, click the **✕** at the start of its row, right-click it,
+  or select it and press Delete. Apps can be removed the same way, by
+  right-clicking or pressing Delete.
+- Removed something by mistake? **Undo** (or Ctrl+Z) brings it back.
 - **Restore defaults** puts back the original D2R setup.
 - **Import... / Export...** move your setup to and from a file (see
   [Your settings](#your-settings-and-moving-them)).

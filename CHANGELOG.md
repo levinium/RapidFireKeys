@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+- **Quicker hotkey removal.** Each hotkey in Settings has a ✕ at the start of
+  its row that removes it in one click. Right-clicking a hotkey also offers
+  **Remove** (for every selected hotkey) and **Add hotkey...**.
+- **Right-click menu for apps.** Right-click an app to add a hotkey to it or
+  remove it, or right-click empty space to add an app. Delete removes the
+  selected app.
+- **Undo.** An **Undo** button in Settings, and Ctrl+Z, bring back removed
+  hotkeys and apps, in the same place, newest first.
+
 ## 1.1.0
 
 - **Added a Settings window.** Double-click the tray icon (or choose
