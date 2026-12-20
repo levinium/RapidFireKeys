@@ -47,6 +47,26 @@ namespace RapidFireKeys.Views
         bool saved;
         readonly Label warningLabel = new();
 
+        // The ✕ at the start of each hotkey row, and the row the mouse is over it on
+        readonly DataGridViewTextBoxColumn removeColumn = new();
+        int hoveredRemoveRow = -1;
+
+        readonly ContextMenuStrip hotkeyMenu = new();
+        readonly ToolStripMenuItem removeHotkeyMenuItem = new();
+        static readonly Color RemoveHoverColor = Color.FromArgb(196, 43, 28);
+
+        readonly ContextMenuStrip appMenu = new();
+
+        // Removals that Undo (button or Ctrl+Z) can put back, newest last. Each one
+        // remembers where its rows sat, so they return to the same place.
+        abstract record Removal(string Description);
+        sealed record HotkeysRemoval(AppEntry App, List<(int Index, HotkeyRow Row)> Rows, string Description) : Removal(Description);
+        sealed record AppRemoval(AppEntry App, int Index, string Description) : Removal(Description);
+
+        readonly Stack<Removal> undoStack = new();
+        readonly Button undoButton = new();
+        readonly ToolTip undoToolTip = new();
+
         // The grid stores the key's saved name and shows a friendlier label
         sealed record KeyChoice(string Name, string Label);
 
@@ -159,6 +179,39 @@ namespace RapidFireKeys.Views
             appList.IntegralHeight = false;
             appList.DataSource = apps;
             appList.SelectedIndexChanged += (_, _) => ShowSelectedApp();
+            appList.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == System.Windows.Forms.Keys.Delete)
+                {
+                    RemoveApp();
+                    e.Handled = true;
+                }
+            };
+
+            // Right-click an app to work on it; right-click empty space to add one
+            appList.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Right) return;
+                int index = appList.IndexFromPoint(e.Location);
+                if (index >= 0) appList.SelectedIndex = index;
+            };
+
+            var addAppMenuItem = new ToolStripMenuItem("Add app...", null, (_, _) => AddApp());
+            var addHotkeyToAppMenuItem = new ToolStripMenuItem("Add hotkey...", null, (_, _) => AddHotkey());
+            var removeAppMenuItem = new ToolStripMenuItem("Remove app", null, (_, _) => RemoveApp()) { ShortcutKeyDisplayString = "Del" };
+            var appMenuSeparator = new ToolStripSeparator();
+            appMenu.Items.AddRange(new ToolStripItem[] { addHotkeyToAppMenuItem, removeAppMenuItem, appMenuSeparator, addAppMenuItem });
+            appMenu.Opening += (_, _) =>
+            {
+                var point = appList.PointToClient(Cursor.Position);
+                bool onApp = appList.IndexFromPoint(point) >= 0 && SelectedApp != null;
+                addHotkeyToAppMenuItem.Visible = onApp;
+                removeAppMenuItem.Visible = onApp;
+                appMenuSeparator.Visible = onApp;
+                if (onApp) removeAppMenuItem.Text = $"Remove {SelectedApp!.Process}";
+                Theme.ApplyMenu(appMenu);
+            };
+            appList.ContextMenuStrip = appMenu;
 
             var buttons = new FlowLayoutPanel
             {
@@ -210,6 +263,17 @@ namespace RapidFireKeys.Views
             grid.EditMode = DataGridViewEditMode.EditOnEnter;
             grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
 
+            // Unbound: its ✕ is drawn in CellFormatting, and a click removes the row
+            removeColumn.HeaderText = "";
+            removeColumn.ReadOnly = true;
+            removeColumn.Resizable = DataGridViewTriState.False;
+            removeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            removeColumn.Width = 28;
+            removeColumn.SortMode = DataGridViewColumnSortMode.NotSortable;
+            removeColumn.ToolTipText = "Remove this hotkey";
+            removeColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            grid.Columns.Add(removeColumn);
+
             grid.Columns.Add(new DataGridViewComboBoxColumn
             {
                 HeaderText = "Key",
@@ -239,6 +303,73 @@ namespace RapidFireKeys.Views
                     e.Handled = true;
                 }
             };
+
+            grid.CellFormatting += (_, e) =>
+            {
+                if (e.ColumnIndex != removeColumn.Index || e.RowIndex < 0 || e.CellStyle is null) return;
+                e.Value = "✕";
+                bool hovered = e.RowIndex == hoveredRemoveRow;
+                e.CellStyle.ForeColor = hovered ? RemoveHoverColor : Theme.Muted;
+                e.CellStyle.SelectionForeColor = hovered ? RemoveHoverColor : grid.DefaultCellStyle.SelectionForeColor;
+                e.FormattingApplied = true;
+            };
+            grid.CellMouseEnter += (_, e) =>
+            {
+                if (e.ColumnIndex != removeColumn.Index || e.RowIndex < 0) return;
+                hoveredRemoveRow = e.RowIndex;
+                grid.Cursor = Cursors.Hand;
+                grid.InvalidateCell(e.ColumnIndex, e.RowIndex);
+            };
+            grid.CellMouseLeave += (_, e) =>
+            {
+                if (e.ColumnIndex != removeColumn.Index || e.RowIndex < 0) return;
+                hoveredRemoveRow = -1;
+                grid.Cursor = Cursors.Default;
+                grid.InvalidateCell(e.ColumnIndex, e.RowIndex);
+            };
+            grid.CellMouseClick += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left || e.ColumnIndex != removeColumn.Index || e.RowIndex < 0) return;
+                if (grid.Rows[e.RowIndex].DataBoundItem is not HotkeyRow row) return;
+                // Deferred: removing a row while the grid is still handling the
+                // click on it is a reentrant call the grid refuses
+                BeginInvoke(() => RemoveHotkeyRows(new[] { row }));
+            };
+
+            // Right-click a row to remove it. A row outside the selection becomes the
+            // selection first, so the menu always acts on what is highlighted.
+            grid.CellMouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Right || e.RowIndex < 0) return;
+                if (!grid.Rows[e.RowIndex].Selected)
+                {
+                    grid.EndEdit();
+                    grid.ClearSelection();
+                    grid.Rows[e.RowIndex].Selected = true;
+                }
+            };
+
+            var addHotkeyMenuItem = new ToolStripMenuItem("Add hotkey...", null, (_, _) => AddHotkey());
+            removeHotkeyMenuItem.Click += (_, _) => RemoveHotkeys();
+            removeHotkeyMenuItem.ShortcutKeyDisplayString = "Del";
+            hotkeyMenu.Items.Add(removeHotkeyMenuItem);
+            hotkeyMenu.Items.Add(new ToolStripSeparator());
+            hotkeyMenu.Items.Add(addHotkeyMenuItem);
+            hotkeyMenu.Opening += (_, e) =>
+            {
+                if (SelectedApp == null) { e.Cancel = true; return; }
+
+                // Right-clicking empty space below the rows offers only Add
+                var hit = grid.HitTest(grid.PointToClient(Cursor.Position).X, grid.PointToClient(Cursor.Position).Y);
+                if (hit.RowIndex < 0) grid.ClearSelection();
+
+                int count = grid.SelectedRows.Count;
+                removeHotkeyMenuItem.Text = count > 1 ? $"Remove {count} hotkeys" : "Remove hotkey";
+                removeHotkeyMenuItem.Visible = count > 0;
+                hotkeyMenu.Items[1].Visible = count > 0;
+                Theme.ApplyMenu(hotkeyMenu);
+            };
+            grid.ContextMenuStrip = hotkeyMenu;
 
             hotkeyHint.Text = "Hold a key for a moment and it repeats until you let go. A ticked Shift, Ctrl or Alt means the key only rapid-fires while that is held too.";
             hotkeyHint.Dock = DockStyle.Top;
@@ -363,6 +494,12 @@ namespace RapidFireKeys.Views
             exportButton.Click += (_, _) => Export();
             left.Controls.Add(exportButton);
 
+            undoButton.Text = "Undo";
+            undoButton.AutoSize = true;
+            undoButton.Enabled = false;
+            undoButton.Click += (_, _) => Undo();
+            left.Controls.Add(undoButton);
+
             // Only in builds published with a sponsor link; see SponsorLink
             if (openSponsor != null)
             {
@@ -409,6 +546,10 @@ namespace RapidFireKeys.Views
 
         void Populate(Dictionary<string, List<KeyBinding>> bindings)
         {
+            // The rows being replaced are gone for good, so nothing is left to undo
+            undoStack.Clear();
+            UpdateUndoButton();
+
             apps.RaiseListChangedEvents = false;
             apps.Clear();
 
@@ -486,7 +627,9 @@ namespace RapidFireKeys.Views
                     "Remove app", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
+            int index = apps.IndexOf(app);
             apps.Remove(app);
+            PushUndo(new AppRemoval(app, index, $"Undo remove {app.Process}"));
             ShowSelectedApp();
         }
 
@@ -535,17 +678,95 @@ namespace RapidFireKeys.Views
             grid.FirstDisplayedScrollingRowIndex = index;
         }
 
-        void RemoveHotkeys()
-        {
-            if (SelectedApp is not { } app) return;
+        void RemoveHotkeys() => RemoveHotkeyRows(grid.SelectedRows.Cast<DataGridViewRow>()
+            .Select(r => r.DataBoundItem)
+            .OfType<HotkeyRow>()
+            .ToList());
 
-            var rows = grid.SelectedRows.Cast<DataGridViewRow>()
-                .Select(r => r.DataBoundItem)
-                .OfType<HotkeyRow>()
+        void RemoveHotkeyRows(IReadOnlyCollection<HotkeyRow> rows)
+        {
+            if (SelectedApp is not { } app || rows.Count == 0) return;
+
+            grid.EndEdit();
+            var removed = rows
+                .Select(row => (Index: app.Hotkeys.IndexOf(row), Row: row))
+                .Where(r => r.Index >= 0)
+                .OrderBy(r => r.Index)
                 .ToList();
-            foreach (var row in rows)
-                app.Hotkeys.Remove(row);
+            // Highest index first, so the indexes still to remove stay valid
+            for (int i = removed.Count - 1; i >= 0; i--)
+                app.Hotkeys.RemoveAt(removed[i].Index);
+
+            if (removed.Count > 0)
+            {
+                string what = removed.Count == 1 ? KeyLabel(removed[0].Row.Key) : $"{removed.Count} hotkeys";
+                PushUndo(new HotkeysRemoval(app, removed, $"Undo remove {what}"));
+            }
+            hoveredRemoveRow = -1;
+            grid.Cursor = Cursors.Default;
             UpdateButtons();
+        }
+
+        static string KeyLabel(string name) => HotkeyConfig.TryParseKey(name, out Keys k) ? Describe(k) : name;
+
+        void PushUndo(Removal removal)
+        {
+            undoStack.Push(removal);
+            UpdateUndoButton();
+        }
+
+        void UpdateUndoButton()
+        {
+            // The button stays a short "Undo" so the footer never reflows; the
+            // tooltip says what it will bring back
+            undoButton.Enabled = undoStack.Count > 0;
+            undoToolTip.SetToolTip(undoButton, undoStack.TryPeek(out var next) ? $"{next.Description} (Ctrl+Z)" : null);
+        }
+
+        void Undo()
+        {
+            if (!undoStack.TryPop(out var removal)) return;
+            grid.EndEdit();
+
+            switch (removal)
+            {
+                case AppRemoval r:
+                    apps.Insert(Math.Min(r.Index, apps.Count), r.App);
+                    appList.SelectedItem = r.App;
+                    ShowSelectedApp();
+                    break;
+
+                case HotkeysRemoval r:
+                    // Lowest index first puts each row back exactly where it was
+                    foreach (var (index, row) in r.Rows)
+                        r.App.Hotkeys.Insert(Math.Min(index, r.App.Hotkeys.Count), row);
+                    if (apps.Contains(r.App))
+                    {
+                        appList.SelectedItem = r.App;
+                        ShowSelectedApp();
+                        grid.ClearSelection();
+                        foreach (var (_, row) in r.Rows)
+                        {
+                            int at = r.App.Hotkeys.IndexOf(row);
+                            if (at >= 0 && at < grid.Rows.Count) grid.Rows[at].Selected = true;
+                        }
+                    }
+                    break;
+            }
+            UpdateUndoButton();
+        }
+
+        // Ctrl+Z anywhere in the window, except while a cell is being edited,
+        // where it keeps its usual meaning
+        protected override bool ProcessCmdKey(ref Message msg, System.Windows.Forms.Keys keyData)
+        {
+            if (keyData == (System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Z)
+                && !grid.IsCurrentCellInEditMode && undoStack.Count > 0)
+            {
+                Undo();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         void RestoreDefaults()
